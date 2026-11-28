@@ -36,7 +36,7 @@ export function TaskActivity({ task, isManager, isExecutor, onChange, reload, ch
   const open = isOpenTask(task.status);
   const disabled = busy || stale;
 
-  async function commit(action: () => Promise<void>, message: string, updatesStatus = false) {
+  async function commit(action: () => Promise<string | void>, message: string, updatesStatus = false) {
     if (pending.current || stale) return;
     pending.current = true;
     setBusy(true);
@@ -44,8 +44,8 @@ export function TaskActivity({ task, isManager, isExecutor, onChange, reload, ch
     setNotice('');
     setStatusFeedback(updatesStatus);
     try {
-      await action();
-      setNotice(message);
+      const warning = await action();
+      setNotice(warning ?? message);
     } catch (failure) {
       setError(errorMessage(failure));
       setStale(failure instanceof ApiError && failure.code === 'STALE_VERSION');
@@ -57,10 +57,11 @@ export function TaskActivity({ task, isManager, isExecutor, onChange, reload, ch
 
   function transition(target: TaskStatus, replacement?: number) {
     void commit(async () => {
-      const { data } = await setTaskStatus(task.id, target, task.version, replacement);
+      const { data, warning } = await setTaskStatus(task.id, target, task.version, replacement);
       setConfirmCancel(false);
       setReopening(false);
       onChange(data);
+      return warning;
     }, `Статус обновлён: «${taskStatusNames[target]}».`, true);
   }
 

@@ -14,9 +14,14 @@ import org.springframework.boot.test.context.TestComponent;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.MailSendException;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.*;
 import org.testcontainers.junit.jupiter.*;
@@ -25,6 +30,8 @@ import ru.vehxi.taskflow.bootstrap.*;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.hamcrest.Matchers.hasItem;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -39,6 +46,9 @@ class SecurityIntegrationTests {
             .withDatabaseName("taskflow_security_test")
             .withUsername("task_tracker_migrator").withPassword("integration-test-only")
             .withInitScript("db/create-application-role.sql");
+    @MockitoBean
+    private JavaMailSender mail;
+
     private final MockMvc mvc;
     private final JdbcTemplate jdbc;
     private final PasswordEncoder encoder;
@@ -691,6 +701,73 @@ class SecurityIntegrationTests {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, Long.class, projectId, owner, assignee, referenceId("task_types", "Задача"),
                 referenceId("task_priorities", "Обычный"), title, status, deadline);
+    }
+
+    @Test
+    void sendsOnlyAfterCommitAndKeepsTheTaskWhenSmtpFails() throws Exception {
+        long owner = createUser("mail-owner@example.test", "MANAGER");
+        long first = createUser("mail-first@example.test", "EXECUTOR");
+        long second = createUser("mail-second@example.test", "EXECUTOR");
+        var manager = login("mail-owner@example.test");
+        String project = createProject(manager, owner, "Уведомления");
+        addMember(manager, project, first, 0).andExpect(status().isOk());
+        addMember(manager, project, second, 1).andExpect(status().isOk());
+        long type = referenceId("task_types", "Задача");
+        long priority = referenceId("task_priorities", "Обычный");
+
+        mvc.perform(post(project + "/tasks").session(manager).with(csrf()).contentType("application/json")
+                .content(taskCommand(owner, "2026-12-09", type, priority))).andExpect(status().isConflict());
+        verifyNoInteractions(mail);
+        doAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM tasks", Long.class)).isEqualTo(1L);
+            throw new MailSendException("SMTP unavailable");
+        }).when(mail).send(any(SimpleMailMessage.class));
+
+        String create = taskCommand(first, "2026-12-09", type, priority);
+        String task = mvc.perform(post(project + "/tasks").session(manager).with(csrf()).contentType("application/json")
+                .content(create)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.notificationStatus").value("FAILED"))
+                .andExpect(jsonPath("$.warning").isNotEmpty())
+                .andExpect(jsonPath("$.data.recipientEmail").doesNotExist())
+                .andReturn().getResponse().getHeader("Location");
+        mvc.perform(get(task).session(manager)).andExpect(status().isOk());
+        verify(mail).send(any(SimpleMailMessage.class));
+        reset(mail);
+
+        mvc.perform(put(task).session(manager).with(csrf()).contentType("application/json")
+                .content(withVersion(create, 0))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationStatus").value("NOT_REQUIRED"))
+                .andExpect(jsonPath("$.warning").doesNotExist());
+        verifyNoInteractions(mail);
+
+        mvc.perform(put(task).session(manager).with(csrf()).contentType("application/json")
+                .content(withVersion(taskCommand(first, "2026-12-10", type, priority), 0)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.notificationStatus").value("SENT"));
+        mvc.perform(put(task).session(manager).with(csrf()).contentType("application/json")
+                .content(withVersion(taskCommand(second, "2026-12-11", type, priority), 1)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.notificationStatus").value("SENT"));
+        var messages = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mail, times(2)).send(messages.capture());
+        var deadline = messages.getAllValues().get(0);
+        assertThat(deadline.getTo()).containsExactly("mail-first@example.test");
+        assertThat(deadline.getSubject()).isEqualTo("Изменился срок задачи");
+        assertThat(deadline.getText()).contains("2026-12-10");
+        var reassignment = messages.getAllValues().get(1);
+        assertThat(reassignment.getTo()).containsExactly("mail-second@example.test");
+        assertThat(reassignment.getSubject()).isEqualTo("Вам назначена задача");
+        assertThat(reassignment.getText()).contains("Release task", "Уведомления", "2026-12-11",
+                "http://localhost:8080" + task.replace("/api", ""));
+        clearInvocations(mail);
+
+        mvc.perform(post(task + "/status").session(manager).with(csrf()).contentType("application/json")
+                .content(statusCommand("CANCELLED", 2))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationStatus").value("NOT_REQUIRED"));
+        mvc.perform(post(task + "/status").session(manager).with(csrf()).contentType("application/json")
+                .content(withAssignee(statusCommand("NEW", 3), first))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationStatus").value("SENT"));
+        verify(mail).send(messages.capture());
+        assertThat(messages.getValue().getTo()).containsExactly("mail-first@example.test");
     }
 
     private static String statusCommand(String target, long version) {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Navigate } from 'react-router';
+import { Navigate, useLocation } from 'react-router';
 import { signIn } from '../api/taskflow.ts';
 import { ThemeControl } from '../app/theme.tsx';
 import { Brand, Notice, Icon } from '../app/ui.tsx';
@@ -9,12 +9,17 @@ import styles from '../app/App.module.css';
 
 export function Login() {
   const { user, setUser } = useSession();
+  const { state } = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  if (user) return <Navigate replace to={landing(user)} />;
+  if (user) {
+    const returnTo = state?.returnTo;
+    const taskLink = typeof returnTo === 'string' && /^\/tasks\/[1-9]\d*$/.test(returnTo);
+    return <Navigate replace to={taskLink ? returnTo : landing(user)} />;
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

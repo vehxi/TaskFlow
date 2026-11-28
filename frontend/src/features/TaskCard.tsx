@@ -18,6 +18,7 @@ export function TaskCard({ editing = false }: { editing?: boolean }) {
   const { id = '' } = useParams();
   const { state } = useLocation();
   const listSearch = typeof state?.listSearch === 'string' ? state.listSearch : '';
+  const warning = typeof state?.warning === 'string' ? state.warning : '';
   const { user } = useSession();
   const load = useCallback((signal: AbortSignal) => getTask(id, signal), [id]);
   const resource = useTaskResource(load);
@@ -31,6 +32,7 @@ export function TaskCard({ editing = false }: { editing?: boolean }) {
       state={editing ? { listSearch } : undefined}>
       {editing ? '← К задаче' : '← Задачи'}
     </Link>
+    {warning && <p className={styles.success} role="status">{warning}</p>}
     {resource.error ? <><Notice>{resource.error}</Notice><button onClick={resource.retry}>Повторить загрузку</button></>
       : !task ? <p role="status">Загружаем задачу…</p>
       : editing ? canEdit ? <>
@@ -119,7 +121,7 @@ function TaskEditor({ projectId, projectName, task, cancelTo, listSearch, reload
     setFieldErrors({});
     try {
       const result = task ? await updateTask(task.id, fields, task.version) : await createTask(projectId, fields);
-      navigate(`/tasks/${result.data.id}`, { replace: true, state: { listSearch } });
+      navigate(`/tasks/${result.data.id}`, { replace: true, state: { listSearch, warning: result.warning } });
     } catch (failure) {
       setError(errorMessage(failure));
       if (failure instanceof ApiError) {

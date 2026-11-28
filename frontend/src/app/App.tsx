@@ -49,7 +49,7 @@ function Workspace() {
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState('');
   const location = useLocation();
-  if (!user) return <Navigate replace to="/login" />;
+  if (!user) return <Navigate replace to="/login" state={{ returnTo: location.pathname }} />;
   const area = location.pathname.startsWith('/tasks') ? 'Задачи' : location.pathname.startsWith('/projects') ? 'Проекты'
     : location.pathname.startsWith('/admin/users') ? 'Пользователи'
     : location.pathname.startsWith('/admin/reference-data') ? 'Справочники' : 'Учётная запись';

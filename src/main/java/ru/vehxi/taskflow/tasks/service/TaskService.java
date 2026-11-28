@@ -137,13 +137,18 @@ public class TaskService {
         return TaskViews.Detail.from(readable(actorId, id));
     }
 
+    /** Saved task and the optional email prepared from the same transaction.
+     * @param task saved task card
+     * @param email notification details, when the command triggers an email */
+    public record CommandResult(TaskViews.Detail task, TaskMailService.Email email) { }
+
     /** Creates an assigned task with server-selected author and initial status.
      * @param actorId current manager
      * @param projectId owned project
      * @param command task fields
-     * @return saved task card */
+     * @return saved task card and notification details */
     @Transactional
-    public TaskViews.Detail create(Long actorId, Long projectId, TaskRequests.Create command) {
+    public CommandResult create(Long actorId, Long projectId, TaskRequests.Create command) {
         var locked = lockUsers(actorId, command.assigneeId());
         requireManager(locked.get(actorId));
         var references = lockReferences(command);
@@ -153,16 +158,17 @@ public class TaskService {
         checkReferences(references, null);
         Task task = new Task(project, locked.get(actorId), assignee, references.type(), references.priority(),
                 command.title(), command.description(), deadline(command.dueDate()), TaskStatus.NEW);
-        return TaskViews.Detail.from(tasks.saveAndFlush(task));
+        var saved = TaskViews.Detail.from(tasks.saveAndFlush(task));
+        return new CommandResult(saved, new TaskMailService.Email(assignee.getEmail(), "Вам назначена задача"));
     }
 
     /** Updates or reassigns a task under the expected version.
      * @param actorId current manager
      * @param id task identity
      * @param command edited fields
-     * @return saved task card */
+     * @return saved task card and notification details */
     @Transactional
-    public TaskViews.Detail update(Long actorId, Long id, TaskRequests.Update command) {
+    public CommandResult update(Long actorId, Long id, TaskRequests.Update command) {
         var location = tasks.findOwnedLocation(id, actorId).orElseThrow(TaskService::notFound);
         // The preliminary read only returns identities. Recheck the assignment under the task lock.
         var locked = lockUsers(actorId, location.getAssigneeId(), command.assigneeId());
@@ -175,14 +181,23 @@ public class TaskService {
             throw conflict("Редактировать можно только незавершённую задачу.");
         }
         User assignee = locked.get(command.assigneeId());
-        if (!task.getAssignee().getId().equals(command.assigneeId())) {
+        boolean reassigned = !task.getAssignee().getId().equals(command.assigneeId());
+        if (reassigned) {
             requireAssignable(location.getProjectId(), assignee);
         }
         checkReferences(references, task);
-        task.updateDetails(command.title(), command.description(), assignee, deadline(command.dueDate()),
+        LocalDate dueDate = deadline(command.dueDate());
+        boolean deadlineChanged = !task.getDueDate().equals(dueDate);
+        task.updateDetails(command.title(), command.description(), assignee, dueDate,
                 references.type(), references.priority());
         tasks.flush();
-        return TaskViews.Detail.from(task);
+        TaskMailService.Email email = null;
+        if (reassigned) {
+            email = new TaskMailService.Email(assignee.getEmail(), "Вам назначена задача");
+        } else if (deadlineChanged) {
+            email = new TaskMailService.Email(assignee.getEmail(), "Изменился срок задачи");
+        }
+        return new CommandResult(TaskViews.Detail.from(task), email);
     }
 
     /** Lists the comments on a readable task, including closed tasks.
@@ -235,9 +250,9 @@ public class TaskService {
      * @param actorId current account
      * @param id task identity
      * @param command requested transition
-     * @return updated task card */
+     * @return updated task card and notification details */
     @Transactional
-    public TaskViews.Detail changeStatus(Long actorId, Long id, TaskRequests.ChangeStatus command) {
+    public CommandResult changeStatus(Long actorId, Long id, TaskRequests.ChangeStatus command) {
         var context = lockActivity(actorId, id, command.expectedVersion(), command.assigneeId());
         Task task = context.task();
         TaskStatus current = task.getStatus();
@@ -246,7 +261,7 @@ public class TaskService {
         if (command.assigneeId() != null && !reopening) {
             throw invalid("Сменить исполнителя этой командой можно только при повторном открытии.");
         }
-        if (current == target) return TaskViews.Detail.from(task);
+        if (current == target) return new CommandResult(TaskViews.Detail.from(task), null);
 
         boolean starting = current == TaskStatus.NEW && target == TaskStatus.IN_PROGRESS;
         boolean finishing = current == TaskStatus.IN_PROGRESS && target == TaskStatus.DONE;
@@ -259,9 +274,11 @@ public class TaskService {
         Long assigneeId = reopening && command.assigneeId() != null ? command.assigneeId() : task.getAssignee().getId();
         User assignee = context.users().get(assigneeId);
         if (starting || reopening) requireAssignable(task.getProject().getId(), assignee);
+        boolean reassigned = !task.getAssignee().getId().equals(assigneeId);
         task.transitionTo(target, assignee);
         tasks.flush();
-        return TaskViews.Detail.from(task);
+        var email = reassigned ? new TaskMailService.Email(assignee.getEmail(), "Вам назначена задача") : null;
+        return new CommandResult(TaskViews.Detail.from(task), email);
     }
 
     /** Appends a comment and advances the parent version atomically.

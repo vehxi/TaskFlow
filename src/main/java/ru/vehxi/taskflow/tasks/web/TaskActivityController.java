@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.*;
 import ru.vehxi.taskflow.common.web.MutationResponse;
 import ru.vehxi.taskflow.common.web.PageResponse;
 import ru.vehxi.taskflow.security.TaskFlowPrincipal;
+import ru.vehxi.taskflow.tasks.service.TaskMailService;
 import ru.vehxi.taskflow.tasks.service.TaskService;
 
 /** Task transitions and append-only history. */
@@ -17,10 +18,15 @@ import ru.vehxi.taskflow.tasks.service.TaskService;
 @RequestMapping("/api/tasks/{id}")
 public class TaskActivityController {
     private final TaskService tasks;
+    private final TaskMailService mail;
 
     /** Creates the task activity endpoints.
-     * @param tasks task operations */
-    public TaskActivityController(TaskService tasks) { this.tasks = tasks; }
+     * @param tasks task operations
+     * @param mail notification delivery */
+    public TaskActivityController(TaskService tasks, TaskMailService mail) {
+        this.tasks = tasks;
+        this.mail = mail;
+    }
 
     /** Applies a status transition.
      * @param actor current account
@@ -30,7 +36,7 @@ public class TaskActivityController {
     @PostMapping("/status")
     public MutationResponse<TaskViews.Detail> status(@AuthenticationPrincipal TaskFlowPrincipal actor,
             @PathVariable @Positive Long id, @Valid @RequestBody TaskRequests.ChangeStatus command) {
-        return MutationResponse.withoutNotification(tasks.changeStatus(actor.getId(), id, command));
+        return mail.complete(tasks.changeStatus(actor.getId(), id, command));
     }
 
     /** Lists comments.

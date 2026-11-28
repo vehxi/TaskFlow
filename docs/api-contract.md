@@ -37,7 +37,8 @@ GET /api/csrf доступен до входа, возвращает token и he
 | GET /api/tasks/{id}/comments/{commentId} | Те же права; комментарий относится к указанной задаче | CommentDto. |
 | GET /api/tasks/{id}/time-entries | Те же права, что у карточки | Страница TimeEntryDto: id, authorId, authorName, workDate, minutes, createdAt. |
 | GET /api/tasks/{id}/time-entries/{entryId} | Те же права; запись относится к указанной задаче | TimeEntryDto. |
-| GET /api/projects/{id}/report | Руководитель своего проекта | ReportDto: generatedAt, project, byStatus, overdueCount, progressPercent, totalMinutes, tasksByAssignee, minutesByAuthor. |
+| GET /api/projects/{id}/report | Руководитель своего проекта | ProjectReport: generatedAt (со смещением зоны приложения), project, byStatus, overdueCount, progressPercent, totalMinutes, tasksByAssignee (userId, name, taskCount), minutesByAuthor (userId, name, minutes). |
+| GET /api/projects/{id}/report/overdue | Руководитель своего проекта | Страница просроченных открытых задач с id, title, dueDate, status, assigneeName. Порядок по сроку и id. |
 | GET /api/projects/{id}/report.xlsx | Руководитель своего проекта | Файл .xlsx с теми же показателями по согласованному снимку. |
 
 Карточка доступна для чтения после закрытия. Исполнитель видит исходные комментарии и записи времени назначенной ему задачи, в том числе созданные прежним исполнителем. После переназначения доступ прежнего исполнителя прекращается, если нет других оснований по матрице прав.
