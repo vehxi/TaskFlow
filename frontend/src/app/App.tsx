@@ -31,8 +31,8 @@ export function App() {
         <Route path="projects/new" element={<NewProject />} />
         <Route path="projects/:id/tasks/new" element={<NewTask />} />
         <Route path="tasks" element={<TaskList />} />
-        <Route path="tasks/:id" element={<TaskCard />} />
-        <Route path="tasks/:id/edit" element={<TaskCard editing />} />
+        <Route path="tasks/:id" element={<TaskCard key="task-view" />} />
+        <Route path="tasks/:id/edit" element={<TaskCard key="task-edit" editing />} />
       </Route>
       <Route element={<Administrator />}>
         <Route path="admin/users" element={<UserList />} />
